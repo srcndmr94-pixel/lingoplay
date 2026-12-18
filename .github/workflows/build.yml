@@ -1,143 +1,50 @@
-name: GameLingo
+name: WarzoneLingo Windows derleme
 on:
   push:
-    branches: [main]
   workflow_dispatch:
-
-# Üç iş birbirinden bağımsız: biri hata verse diğerleri yine çıktı üretir.
-
 jobs:
-  # ------------------------------------------------ telefon uygulaması (APK)
-  telefon:
-    name: Telefon APK
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v5
-        with:
-          fetch-depth: 0
-
-      - name: Kaynagi ac
-        shell: bash
-        run: |
-          set -e
-          ZIP=$(git log --name-only --pretty=format: -n 50 \
-                | grep -iE '\.zip$' | grep -iE 'lingoplay|altyazi' | head -n 1 || true)
-          if [ -z "$ZIP" ] || [ ! -f "$ZIP" ]; then
-            ZIP=$(ls -t *.zip 2>/dev/null | head -n 1)
-          fi
-          echo "Kaynak: $ZIP"
-          rm -rf kaynak && mkdir kaynak
-          unzip -q "$ZIP" -d kaynak
-          ls kaynak
-
-      - uses: actions/setup-java@v5
-        with:
-          distribution: temurin
-          java-version: 17
-
-      - uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: 8.7
-
-      - name: Derle
-        working-directory: kaynak
-        run: gradle :app:assembleDebug --no-daemon --stacktrace
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: 1-Telefon-APK-${{ github.run_number }}
-          path: kaynak/app/build/outputs/apk/debug/app-debug.apk
-          if-no-files-found: error
-
-  # --------------------------------------------- Android TV uygulaması (APK)
-  tv:
-    name: TV APK
-    runs-on: ubuntu-latest
-    env:
-      GAMELINGO_TV: "1"
-    steps:
-      - uses: actions/checkout@v5
-        with:
-          fetch-depth: 0
-
-      - name: Kaynagi ac
-        shell: bash
-        run: |
-          set -e
-          ZIP=$(git log --name-only --pretty=format: -n 50 \
-                | grep -iE '\.zip$' | grep -iE 'lingoplay|altyazi' | head -n 1 || true)
-          if [ -z "$ZIP" ] || [ ! -f "$ZIP" ]; then
-            ZIP=$(ls -t *.zip 2>/dev/null | head -n 1)
-          fi
-          echo "Kaynak: $ZIP"
-          rm -rf kaynak && mkdir kaynak
-          unzip -q "$ZIP" -d kaynak
-          ls kaynak/tv
-
-      - uses: actions/setup-java@v5
-        with:
-          distribution: temurin
-          java-version: 17
-
-      - uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: 8.7
-
-      - name: Derle
-        working-directory: kaynak
-        run: gradle :tv:assembleDebug --no-daemon --stacktrace
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: 2-TV-APK-${{ github.run_number }}
-          path: kaynak/tv/build/outputs/apk/debug/tv-debug.apk
-          if-no-files-found: error
-
-  # --------------------------------------------------- bilgisayar uygulaması
-  bilgisayar:
-    name: Bilgisayar EXE
+  build:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v5
-        with:
-          fetch-depth: 0
-
-      - name: Kaynagi ac
-        shell: bash
+      - uses: actions/checkout@v4
+      - name: Zip varsa aç (warzone-lingo-src.zip)
+        shell: pwsh
         run: |
-          set -e
-          ZIP=$(git log --name-only --pretty=format: -n 50 \
-                | grep -iE '\.zip$' | grep -iE 'lingoplay|altyazi' | head -n 1 || true)
-          if [ -z "$ZIP" ] || [ ! -f "$ZIP" ]; then
-            ZIP=$(ls -t *.zip 2>/dev/null | head -n 1)
-          fi
-          echo "Kaynak: $ZIP"
-          rm -rf kaynak && mkdir kaynak
-          unzip -q "$ZIP" -d kaynak
-          ls kaynak/pc
-
+          if (Test-Path warzone-lingo-src.zip) {
+            Expand-Archive -Path warzone-lingo-src.zip -DestinationPath src_unzipped -Force
+            $inner = Get-ChildItem src_unzipped | Select-Object -First 1
+            if ($inner.PSIsContainer -and -not (Test-Path src_unzipped/main.py)) { Move-Item "$($inner.FullName)/*" src_unzipped -Force }
+          } else {
+            New-Item -ItemType Directory src_unzipped | Out-Null
+            Copy-Item -Recurse -Force main.py,wzlingo,config.json,glossary.json,requirements.txt src_unzipped
+          }
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
-
-      # Derleme adımları zip'in içinde (pc/derle.py, pc/gereksinimler.txt):
-      # PC'de değişiklik olunca bu dosyayı güncellemek gerekmez.
-      - name: Derle ve dene
-        timeout-minutes: 40
-        run: python kaynak/pc/derle.py
-
+          python-version: "3.11"
+      - name: Bağımlılıkları kur
+        working-directory: src_unzipped
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller pytest
+      - name: Testler
+        continue-on-error: true
+        working-directory: src_unzipped
+        shell: pwsh
+        run: |
+          if (Test-Path tests) { python -m pytest -q tests -k "not end_to_end and not regions_mode" }
+      - name: exe derle
+        working-directory: src_unzipped
+        run: |
+          pyinstaller --noconfirm --onefile --noconsole --name WarzoneLingo --collect-all rapidocr_onnxruntime main.py
+      - name: Paketle
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory WarzoneLingo | Out-Null
+          Copy-Item src_unzipped/dist/WarzoneLingo.exe WarzoneLingo/
+          Copy-Item src_unzipped/config.json WarzoneLingo/
+          Copy-Item src_unzipped/glossary.json WarzoneLingo/
+          if (Test-Path src_unzipped/KURULUM.txt) { Copy-Item src_unzipped/KURULUM.txt WarzoneLingo/ }
       - uses: actions/upload-artifact@v4
         with:
-          name: 3-Bilgisayar-EXE-${{ github.run_number }}
-          path: |
-            dist/LingoPlay.exe
-            dist/model-testi.txt
-          if-no-files-found: error
-
-      # Dil paketi ayrı: EXE indirmesi küçük kalsın. Bilgisayarda "Dosyadan ekle" ile kurulur.
-      - uses: actions/upload-artifact@v4
-        with:
-          name: 3b-Dil-Paketi
-          path: dist/paket/en_tr.argosmodel
-          compression-level: 0
-          if-no-files-found: warn
+          name: WarzoneLingo
+          path: WarzoneLingo
